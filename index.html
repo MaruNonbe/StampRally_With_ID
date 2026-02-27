@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>Nagai AR Stamp Rally - 実証実験</title>
+
+  <style>
+    body { margin:0; overflow:hidden; font-family: sans-serif; background-color: #000; }
+    
+    /* 地図のエリア */
+    #map { position: fixed; left: 0; bottom: 0; width: 100%; height: 30vh; z-index: 500; border-top: 2px solid #e91e63; }
+
+    /* 初回属性入力フォーム（最前面に表示） */
+    #userFormOverlay {
+      position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+      background: rgba(0,0,0,0.9); z-index: 9999;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .form-content { background: white; padding: 25px; border-radius: 15px; width: 85%; max-width: 350px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
+    .form-item { margin-bottom: 20px; }
+    .form-item label { display: block; font-size: 13px; margin-bottom: 8px; color: #555; font-weight: bold; }
+    .form-item select { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #ddd; font-size: 16px; -webkit-appearance: none; }
+    #startBtn { width: 100%; padding: 15px; background: #e91e63; color: white; border: none; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; }
+
+    /* 上部インフォパネル */
+    #infoPanel {
+      position:absolute; top:10px; left:10px; right: 10px;
+      background:rgba(0,0,0,0.75); padding:12px; border-radius:10px; color:#fff; font-size:11px;
+      z-index:1000; display: flex; justify-content: space-between; align-items: center;
+    }
+    #stampCount { font-weight: bold; color: #ffeb3b; font-size: 20px; margin-left: 5px; }
+    
+    /* 誘導メッセージ */
+    #promptMsg {
+      position: fixed; top: 85px; left: 50%; transform: translateX(-50%);
+      background: rgba(233, 30, 99, 0.9); color: white; padding: 10px 20px;
+      border-radius: 25px; font-size: 13px; font-weight: bold; z-index: 1000; 
+      display: none; box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+      white-space: nowrap;
+    }
+  </style>
+
+  <script src="https://aframe.io/releases/1.2.0/aframe.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/AR-js-org/AR.js@3.4.1/aframe/build/aframe-ar.js"></script>
+  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyC2c6dRZtax1qvzxErau-jUKujRaiPK1-I&callback=initMap" async defer></script>
+</head>
+
+<body>
+
+  <div id="userFormOverlay" style="display: none;">
+    <div class="form-content">
+      <h2 style="margin-top:0; color:#333; font-size: 20px;">参加アンケート</h2>
+      <p style="font-size: 12px; color: #777; margin-bottom: 20px;">観光分析のため、属性の入力にご協力ください。</p>
+      
+      <div class="form-item">
+        <label>年代</label>
+        <select id="uAge">
+          <option value="10s">10代以下</option>
+          <option value="20s">20代</option>
+          <option value="30s">30代</option>
+          <option value="40s">40代</option>
+          <option value="50s">50代</option>
+          <option value="60s+">60代以上</option>
+        </select>
+      </div>
+
+      <div class="form-item">
+        <label>居住地</label>
+        <select id="uPref">
+          <option value="city">長井市内</option>
+          <option value="local">山形県内（長井市外）</option>
+          <option value="outside">山形県外</option>
+          <option value="overseas">海外</option>
+        </select>
+      </div>
+
+      <div class="form-item">
+        <label>性別</label>
+        <select id="uGender">
+          <option value="M">男性</option>
+          <option value="F">女性</option>
+          <option value="O">その他・回答しない</option>
+        </select>
+      </div>
+
+      <button id="startBtn" onclick="saveProfile()">スタンプラリー開始</button>
+    </div>
+  </div>
+
+  <div id="infoPanel">
+    <div>ID: <span id="dispId"></span><br>走破距離: <span id="dist">0.000</span> km</div>
+    <div style="text-align: right;">スタンプ獲得<br><span id="stampCount">0</span> / 11</div>
+  </div>
+
+  <div id="promptMsg">📍 店舗の近くです！マーカーをスキャン</div>
+  
+  <div id="map"></div>
+
+  <a-scene embedded vr-mode-ui="enabled: false" arjs="sourceType: webcam; debugUIEnabled: false; trackingMethod: best;">
+    <a-camera gps-camera rotation-reader></a-camera>
+    
+    <a-marker id="shopMarker" preset="hiro">
+      <a-box position='0 0.5 0' material='color: #e91e63; opacity: 0.8;' 
+             animation="property: rotation; to: 0 360 0; loop: true; dur: 3000"></a-box>
+      <a-text value="STAMP GET!" align="center" position="0 1.5 0" color="#ffeb3b" scale="1.5 1.5 1.5"></a-text>
+    </a-marker>
+  </a-scene>
+
+  <script>
+    'use strict';
+    
+    // デプロイしたGASのURL
+    const LOG_ENDPOINT = 'https://script.google.com/macros/s/AKfycby7ITDfTqaIcaPHImerWF56k9q33FOEL3Etlm5KrowseABmrw-6NSOJ05j0ZWN-PrfKdQ/exec'; 
+
+    const PLACES = [
+      { id:'tas-park', name:'タスパークホテル', lat:38.10148128126027, lon:140.0433090680094, radius:40 },
+      { id:'michinoeki', name:'道の駅', lat:38.108970970886325, lon:140.04382939078403, radius:40 },
+      { id:'mnagai-es', name:'長井小学校', lat:38.107796313044474, lon:140.04269068239356, radius:35 },
+      { id:'kozakurakan', name:'小桜館', lat:38.110963329145335, lon:140.03632275489852, radius:35 },
+      { id:'marudaiougiya', name:'丸大扇屋', lat:38.11228246118919, lon:140.036198935986, radius:35 },
+      { id:'nagaisiyakusho', name:'長井市役所', lat:38.1063333593554, lon:140.033892868012, radius:35 },
+      { id:'kougyoukoukou', name:'長井工業', lat:38.114426209437404, lon:140.03013087985815, radius:35 },
+      { id:'nagaikoukou', name:'長井高校', lat:38.097283861825424, lon:140.0380452392042, radius:35 },
+      { id:'minaminagai', name:'南長井駅', lat:38.09769549394771, lon:140.03458623775896, radius:35 },
+      { id:'kurunt', name:'くるんと', lat:38.10491876278905, lon:140.03466346205656, radius:35 },
+      { id:'MyHome', name:'MyHome', lat:38.10011158734515, lon:140.0225346622888, radius:40 }
+    ];
+
+    let userStamps = JSON.parse(localStorage.getItem('user_stamps')) || {};
+    let deviceId = localStorage.getItem('device_id') || ('DEV-' + Math.random().toString(36).substring(2,10));
+    localStorage.setItem('device_id', deviceId);
+
+    let currentNearPlace = null;
+    let map, marker, prevPos = null, totalDist = 0;
+
+    function saveProfile() {
+      const profile = { 
+        age: document.getElementById('uAge').value, 
+        pref: document.getElementById('uPref').value, 
+        gender: document.getElementById('uGender').value 
+      };
+      localStorage.setItem('user_profile', JSON.stringify(profile));
+      document.getElementById('userFormOverlay').style.display = 'none';
+      sendLog({ event: 'user_register' });
+    }
+
+    function sendLog(payload) {
+      const profile = JSON.parse(localStorage.getItem('user_profile')) || {};
+      const data = Object.assign({ deviceId, ts: new Date().toISOString(), ...profile }, payload);
+      
+      fetch(LOG_ENDPOINT, { 
+        method: 'POST', 
+        mode: 'no-cors', 
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data) 
+      });
+    }
+
+    document.querySelector('#shopMarker').addEventListener('markerFound', () => {
+      if (currentNearPlace) {
+        if (!userStamps[currentNearPlace.id]) {
+          userStamps[currentNearPlace.id] = true;
+          localStorage.setItem('user_stamps', JSON.stringify(userStamps));
+          
+          updateUI();
+          alert(`✨ スタンプGET！ ✨\n場所: ${currentNearPlace.name}`);
+          
+          sendLog({ 
+            event: 'stamp_get', 
+            poiId: currentNearPlace.id, 
+            poiName: currentNearPlace.name,
+            lat: prevPos ? prevPos.lat : 0,
+            lon: prevPos ? prevPos.lng : 0
+          });
+        }
+      } else {
+        alert("まだ店舗の近く（半径30-40m以内）にいません。\n店舗へ近づいてからスキャンしてください。");
+      }
+    });
+
+    function updateUI() {
+      document.getElementById('stampCount').textContent = Object.keys(userStamps).length;
+    }
+
+    function initMap() {
+      map = new google.maps.Map(document.getElementById('map'), { 
+        center: {lat:38.10, lng:140.03}, 
+        zoom: 16, 
+        disableDefaultUI: true,
+        styles: [{ featureType: "poi", elementType: "labels", stylers: [{ visibility: "off" }] }]
+      });
+      marker = new google.maps.Marker({ 
+        map: map,
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE,
+          scale: 8,
+          fillColor: "#4285F4",
+          fillOpacity: 1,
+          strokeColor: "white",
+          strokeWeight: 2
+        }
+      });
+      startGPS();
+    }
+
+    function startGPS() {
+      if (!navigator.geolocation) {
+        alert("お使いの端末はGPSに対応していません。");
+        return;
+      }
+
+      navigator.geolocation.watchPosition(pos => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        const newPos = { lat, lng: lon };
+
+        marker.setPosition(newPos);
+        map.setCenter(newPos);
+
+        currentNearPlace = PLACES.find(p => getDist(lat, lon, p.lat, p.lon) * 1000 <= p.radius);
+        
+        const prompt = document.getElementById('promptMsg');
+        if (currentNearPlace) {
+          prompt.textContent = `📍 ${currentNearPlace.name} にいます！スキャン可`;
+          prompt.style.display = 'block';
+        } else {
+          prompt.style.display = 'none';
+        }
+
+        if (prevPos) {
+            const d = getDist(prevPos.lat, prevPos.lng, lat, lon);
+            if(d > 0.002) { 
+              totalDist += d;
+              document.getElementById('dist').textContent = totalDist.toFixed(3);
+            }
+        }
+        prevPos = newPos;
+      }, err => {
+        console.warn("GPS Error:", err);
+      }, { enableHighAccuracy: true, timeout: 10000 });
+    }
+
+    function getDist(lat1, lon1, lat2, lon2) {
+      const R = 6371;
+      const dLat = (lat2-lat1)*Math.PI/180;
+      const dLon = (lon2-lon1)*Math.PI/180;
+      const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    }
+
+    window.addEventListener('load', () => {
+      document.getElementById('dispId').textContent = deviceId;
+      if (!localStorage.getItem('user_profile')) {
+        document.getElementById('userFormOverlay').style.display = 'flex';
+      }
+      updateUI();
+    });
+  </script>
+</body>
+</html>
